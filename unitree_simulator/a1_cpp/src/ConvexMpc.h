@@ -22,7 +22,7 @@
 class ConvexMpc
 {
 public:
-    ConvexMpc(Eigen::VectorXd &q_weights_, Eigen::VectorXd &r_weights_);
+    ConvexMpc(Eigen::VectorXd &q_weights_, Eigen::VectorXd &r_weights_, double friction = 0.3);
 
     void reset();
 

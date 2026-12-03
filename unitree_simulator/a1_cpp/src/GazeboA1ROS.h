@@ -5,6 +5,9 @@
 #ifndef A1_CPP_GAZEBOA1ROS_H
 #define A1_CPP_GAZEBOA1ROS_H
 
+#include <atomic>
+#include <mutex>
+
 // std
 #include <Eigen/Dense>
 #include <memory>
@@ -182,8 +185,16 @@ private:
     MovingWindowFilter quat_z;
 
     // parameters for fixed stand mode.
-    bool hasInitializedTheController;
-    bool isFixedStandMode;
+    std::mutex fixed_stand_mutex;
+    std::atomic<bool> hasInitializedTheController{false};
+    std::atomic<bool> isFixedStandMode{true};
+    bool gazebo_mpc = false;
+    bool auto_start_fixed_stand = false;
+    bool fixed_stand_started = false;
+    double auto_start_fixed_stand_delay = 1.5;
+    bool anchor_valid = false;
+    double anchor_kp = 0.0;
+    double anchor_vel_max = 0.0;
     float targetJointPoseForFixedStandMode[12] = {0.0f, 0.67f, -1.3f,
                                                   0.0f, 0.67f, -1.3f,
                                                   0.0f, 0.67f, -1.3f,
@@ -209,11 +220,11 @@ private:
 
     ros::ServiceServer ChangeFixedStandModeServer_;
     bool ChangeFixedStandModeCallback(std_srvs::Trigger::Request &req,
-                                       std_srvs::Trigger::Response &res);
+                                      std_srvs::Trigger::Response &res);
 
     ros::ServiceServer initializeControllerServer_;
     bool initializeControllerCallback(std_srvs::Trigger::Request &req,
-                                 std_srvs::Trigger::Response &res);
+                                      std_srvs::Trigger::Response &res);
 };
 
 #endif // A1_CPP_GAZEBOA1ROS_H

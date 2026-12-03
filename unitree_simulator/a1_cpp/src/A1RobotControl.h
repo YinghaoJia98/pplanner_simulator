@@ -33,7 +33,7 @@ class A1RobotControl
 public:
     A1RobotControl();
 
-    A1RobotControl(ros::NodeHandle &_nh);
+    A1RobotControl(ros::NodeHandle &_nh, bool gazebo_mpc = false);
 
     void update_plan(A1CtrlStates &state, double dt);
 
@@ -99,10 +99,11 @@ private:
     // MPC does not start for the first 10 ticks to prevent uninitialized NAN goes into joint_torques
     int mpc_init_counter;
 
-    std::string use_sim_time;
+    bool gazebo_mpc = false;
 
     // filters
     MovingWindowFilter terrain_angle_filter;
+    MovingWindowFilter walking_surface_height_filter;
     MovingWindowFilter recent_contact_x_filter[NUM_LEG];
     MovingWindowFilter recent_contact_y_filter[NUM_LEG];
     MovingWindowFilter recent_contact_z_filter[NUM_LEG];

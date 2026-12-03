@@ -2,16 +2,14 @@
 // Created by zixin on 11/1/21.
 //
 // stl
-#include <iostream>
-#include <iomanip>
 #include <memory>
 #include <thread>
 #include <chrono>
+#include <atomic>
 
 // ROS
 #include <ros/ros.h>
 #include <ros/console.h>
-#include <sensor_msgs/Imu.h>
 
 // control parameters
 #include "A1Params.h"
@@ -29,101 +27,83 @@ int main(int argc, char **argv)
         ros::console::notifyLoggerLevelsChanged();
     }
 
-    // make sure the ROS infra using sim time, otherwise the controller cannot run with correct time steps
-    std::string use_sim_time;
-    if (ros::param::get("/use_sim_time", use_sim_time))
+    const bool use_mpc = nh.param("stance_leg_control_type", 1) == 1;
+    const double grf_period_ms = use_mpc ? 2.5 : GRF_UPDATE_FREQUENCY;
+    const auto sleep_for = [use_mpc](double period_ms)
     {
-        if (use_sim_time != "true")
+        if (use_mpc)
         {
-            std::cout << "ROS must set use_sim_time in order to use this program!" << std::endl;
-            return -1;
+            std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(period_ms));
         }
-    }
+        else
+        {
+            ros::Duration(period_ms / 1000.0).sleep();
+        }
+    };
 
     // create a1 controller
     std::unique_ptr<GazeboA1ROS> a1 = std::make_unique<GazeboA1ROS>(nh);
 
-    std::atomic<bool> control_execute{};
-    control_execute.store(true, std::memory_order_release);
+    std::atomic<bool> control_execute{true};
 
-    // Thread 1: compute desired ground forces
-    std::cout << "Enter thread 1: compute desired ground forces" << std::endl;
+    // Compute ground reaction forces on the GRF loop.
     std::thread compute_foot_forces_grf_thread([&]()
                                                {
-        // prepare variables to monitor time and control the while loop
-        ros::Time start = ros::Time::now();
         ros::Time prev = ros::Time::now();
-        ros::Time now = ros::Time::now();  // bool res = app.exec();
-        ros::Duration dt(0);
+        while (control_execute.load() && ros::ok())
+        {
+            sleep_for(grf_period_ms);
+            if (!ros::ok())
+                break;
 
-        while (control_execute.load(std::memory_order_acquire) && ros::ok()) {
-//            auto t1 = std::chrono::high_resolution_clock::now();
-
-            ros::Duration(GRF_UPDATE_FREQUENCY / 1000).sleep();
-
-            // get t and dt
-            now = ros::Time::now();
-            dt = now - prev;
+            const ros::Time now = ros::Time::now();
+            const double dt = (now - prev).toSec();
+            const bool had_clock = !prev.isZero();
             prev = now;
-            ros::Duration elapsed = now - start;
+            if (!had_clock || dt < 0.0)
+                continue;
 
-            auto t1 = std::chrono::high_resolution_clock::now();
-
-            // compute desired ground forces
-            bool running = a1->update_foot_forces_grf(dt.toSec());
-
-            auto t2 = std::chrono::high_resolution_clock::now();
-            std::chrono::duration<double, std::milli> ms_double = t2 - t1;
-           //std::cout << "MPC solution is updated in " << ms_double.count() << "ms" << std::endl;
-
-            if (!running) {
-                std::cout << "Thread 1 loop is terminated because of errors." << std::endl;
+            if (!a1->update_foot_forces_grf(dt))
+            {
+                ROS_ERROR("Gazebo A1 GRF loop terminated.");
+                control_execute.store(false);
                 ros::shutdown();
-                std::terminate();
                 break;
             }
-            // ros::Time now2 = ros::Time::now();
-            // std::cout<<"Time used for calculation is "<<now2-now<<std::endl;
         } });
 
-    // Thread 2: update robot states, compute desired swing legs forces, compute desired joint torques, and send commands
-    std::cout << "Enter thread 2: update robot states, compute desired swing legs forces, compute desired joint torques, and send commands"
-              << std::endl;
+    // Advance the gait and publish joint commands on the main loop.
     std::thread main_thread([&]()
                             {
-        // prepare variables to monitor time and control the while loop
         ros::Time start = ros::Time::now();
-        ros::Time prev = ros::Time::now();
-        ros::Time now = ros::Time::now();  // bool res = app.exec();
-        ros::Duration dt(0);
+        ros::Time prev = start;
+        while (control_execute.load() && ros::ok())
+        {
+            sleep_for(MAIN_UPDATE_FREQUENCY);
+            if (!ros::ok())
+                break;
 
-        while (control_execute.load(std::memory_order_acquire) && ros::ok()) {
-            auto t3 = std::chrono::high_resolution_clock::now();
-
-            ros::Duration(MAIN_UPDATE_FREQUENCY / 1000).sleep();
-
-            // get t and dt
-            now = ros::Time::now();
-            dt = now - prev;
+            const ros::Time now = ros::Time::now();
+            const double dt = (now - prev).toSec();
+            const bool had_clock = !prev.isZero();
             prev = now;
-            ros::Duration elapsed = now - start;
+            if (!had_clock || dt < 0.0)
+            {
+                start = now;
+                continue;
+            }
 
-            // compute desired ground forces
-            bool main_update_running = a1->main_update(elapsed.toSec(), dt.toSec());
-            bool send_cmd_running = a1->send_cmd();
+            // Swing velocities use finite differences in simulation time.
+            if (dt == 0.0)
+                continue;
 
-            auto t4 = std::chrono::high_resolution_clock::now();
-            std::chrono::duration<double, std::milli> ms_double = t4 - t3;
-            // std::cout << "Thread 2 is updated in " << ms_double.count() << "ms" << std::endl;
-
-            if (!main_update_running || !send_cmd_running) {
-                std::cout << "Thread 2 loop is terminated because of errors." << std::endl;
+            if (!a1->main_update((now - start).toSec(), dt) || !a1->send_cmd())
+            {
+                ROS_ERROR("Gazebo A1 main control loop terminated.");
+                control_execute.store(false);
                 ros::shutdown();
-                std::terminate();
                 break;
             }
-            // ros::Time now2 = ros::Time::now();
-            // std::cout<<"Time used for publication is "<<now2-now<<std::endl;
         } });
 
     ros::AsyncSpinner spinner(12);

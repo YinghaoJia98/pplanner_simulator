@@ -4,6 +4,8 @@
 
 #include "A1RobotControl.h"
 
+#include <algorithm>
+
 A1RobotControl::A1RobotControl()
 {
     std::cout << "init A1RobotControl" << std::endl;
@@ -52,6 +54,7 @@ A1RobotControl::A1RobotControl()
     //    std::cout << Eigen::MatrixXd(linearMatrix) << std::endl;
 
     terrain_angle_filter = MovingWindowFilter(100);
+    walking_surface_height_filter = MovingWindowFilter(100);
     for (int i = 0; i < NUM_LEG; ++i)
     {
         recent_contact_x_filter[i] = MovingWindowFilter(60);
@@ -60,11 +63,11 @@ A1RobotControl::A1RobotControl()
     }
 }
 
-A1RobotControl::A1RobotControl(ros::NodeHandle &_nh) : A1RobotControl()
+A1RobotControl::A1RobotControl(ros::NodeHandle &_nh, bool gazebo_mpc) : A1RobotControl()
 {
     std::cout << "init nh" << std::endl;
     nh = _nh;
-    _nh.param("use_sim_time", use_sim_time);
+    this->gazebo_mpc = gazebo_mpc;
     // initial debug publisher
     for (int i = 0; i < NUM_LEG; ++i)
     {
@@ -163,10 +166,13 @@ void A1RobotControl::update_plan(A1CtrlStates &state, double dt)
     }
     else
     {
-        // movement_mode == 1, walk
+        // Advance with simulation time when the loop sleeps on wall time.
+        const double gait_dt_scale = gazebo_mpc && state.control_dt > 1e-9
+                                         ? std::max(0.0, std::min(dt / state.control_dt, 4.0))
+                                         : 1.0;
         for (int i = 0; i < NUM_LEG; ++i)
         {
-            state.gait_counter(i) = state.gait_counter(i) + state.gait_counter_speed(i);
+            state.gait_counter(i) += state.gait_counter_speed(i) * gait_dt_scale;
             state.gait_counter(i) = std::fmod(state.gait_counter(i), state.counter_per_gait);
             if (state.gait_counter(i) <= state.counter_per_swing)
             {
@@ -182,6 +188,11 @@ void A1RobotControl::update_plan(A1CtrlStates &state, double dt)
     // update foot plan: state.foot_pos_target_world
     Eigen::Vector3d lin_vel_world = state.root_lin_vel;                             // world frame linear velocity
     Eigen::Vector3d lin_vel_rel = state.root_rot_mat_z.transpose() * lin_vel_world; // robot body frame linear velocity
+
+    const bool adapt_foothold_height = gazebo_mpc && state.use_terrain_adapt;
+    Eigen::Vector3d surface = Eigen::Vector3d::Zero();
+    if (adapt_foothold_height)
+        surface = compute_walking_surface(state);
 
     // Raibert Heuristic, calculate foothold position
     state.foot_pos_target_rel = state.default_foot_pos;
@@ -217,6 +228,12 @@ void A1RobotControl::update_plan(A1CtrlStates &state, double dt)
         state.foot_pos_target_rel(1, i) += delta_y;
 
         state.foot_pos_target_abs.block<3, 1>(0, i) = state.root_rot_mat * state.foot_pos_target_rel.block<3, 1>(0, i);
+        if (adapt_foothold_height)
+        {
+            const double dz = surface.head<2>().dot(state.foot_pos_target_abs.block<2, 1>(0, i));
+            state.foot_pos_target_rel(2, i) += std::max(-0.15, std::min(dz, 0.15));
+            state.foot_pos_target_abs.col(i) = state.root_rot_mat * state.foot_pos_target_rel.col(i);
+        }
         state.foot_pos_target_world.block<3, 1>(0, i) = state.foot_pos_target_abs.block<3, 1>(0, i) + state.root_pos;
     }
 }
@@ -260,10 +277,10 @@ void A1RobotControl::generate_swing_legs_ctrl(A1CtrlStates &state, double dt)
             spline_time(i) = float(state.gait_counter(i) - state.counter_per_swing) / float(state.counter_per_swing);
         }
 
-        foot_pos_target.block<3, 1>(0, i) = bezierUtils[i].get_foot_pos_curve(spline_time(i),
-                                                                              state.foot_pos_start.block<3, 1>(0, i),
-                                                                              state.foot_pos_target_rel.block<3, 1>(0, i),
-                                                                              0.0);
+        const double swing_pitch = gazebo_mpc && state.use_terrain_adapt ? state.terrain_pitch_angle : 0.0;
+        foot_pos_target.col(i) = bezierUtils[i].get_foot_pos_curve(
+            spline_time(i), state.foot_pos_start.col(i), state.foot_pos_target_rel.col(i),
+            swing_pitch, state.foot_swing_clearance);
 
         foot_vel_cur.block<3, 1>(0, i) = (foot_pos_cur.block<3, 1>(0, i) - state.foot_pos_rel_last_time.block<3, 1>(0, i)) / dt;
         state.foot_pos_rel_last_time.block<3, 1>(0, i) = foot_pos_cur.block<3, 1>(0, i);
@@ -347,6 +364,15 @@ void A1RobotControl::compute_joint_torques(A1CtrlStates &state)
         // gravity compensation
         joint_torques += state.torques_gravity;
 
+        if (gazebo_mpc && state.movement_mode == 0 && state.stance_hip_kp > 1e-6)
+        {
+            for (int i = 0; i < NUM_LEG; ++i)
+            {
+                const int hip = 3 * i;
+                joint_torques[hip] += state.stance_hip_kp * (state.stance_hip_neutral - state.joint_pos[hip]) - state.stance_hip_kd * state.joint_vel[hip];
+            }
+        }
+
         // prevent nan
         for (int i = 0; i < 12; ++i)
         {
@@ -403,7 +429,7 @@ Eigen::Matrix<double, 3, NUM_LEG> A1RobotControl::compute_grf(A1CtrlStates &stat
         double F_R_diff = state.foot_pos_recent_contact(2, 0) + state.foot_pos_recent_contact(2, 1) - state.foot_pos_recent_contact(2, 2) -
                           state.foot_pos_recent_contact(2, 3);
 
-        if (state.use_terrain_adapt)
+        if (state.use_terrain_adapt && state.terrain_pitch_adapt)
         {
             if (F_R_diff > 0.05)
             {
@@ -424,6 +450,11 @@ Eigen::Matrix<double, 3, NUM_LEG> A1RobotControl::compute_grf(A1CtrlStates &stat
         // save calculated terrain pitch angle
         // TODO: limit terrain pitch angle to -30 to 30?
         state.terrain_pitch_angle = terrain_angle;
+        if (gazebo_mpc && state.use_terrain_adapt)
+        {
+            const double terrain_height = state.root_pos[2] + state.foot_pos_recent_contact.row(2).mean();
+            state.walking_surface_height = walking_surface_height_filter.CalculateAverage(terrain_height);
+        }
     }
     if (state.stance_leg_control_type == 0)
     { // 0: QP
@@ -500,7 +531,7 @@ Eigen::Matrix<double, 3, NUM_LEG> A1RobotControl::compute_grf(A1CtrlStates &stat
     }
     else if (state.stance_leg_control_type == 1)
     { // 1: MPC
-        ConvexMpc mpc_solver = ConvexMpc(state.q_weights, state.r_weights);
+        ConvexMpc mpc_solver(state.q_weights, state.r_weights, state.mpc_friction);
         mpc_solver.reset();
 
         // initialize the mpc state at the first time step
@@ -517,12 +548,14 @@ Eigen::Matrix<double, 3, NUM_LEG> A1RobotControl::compute_grf(A1CtrlStates &stat
         // of thread 1
         double mpc_dt = 0.0025;
 
-        // in simulation, use dt has no problem
-        if (use_sim_time == "true")
+        if (gazebo_mpc && ros::Time::isSimTime())
         {
-            mpc_dt = dt;
+            mpc_dt = std::max(dt, 0.002);
         }
 
+        // Track body height above the estimated walking surface.
+        const double target_z = state.root_pos_d[2] +
+                                (gazebo_mpc && state.use_terrain_adapt ? state.walking_surface_height : 0.0);
         // initialize the desired mpc states trajectory
         state.root_lin_vel_d_world = state.root_rot_mat * state.root_lin_vel_d;
         // state.mpc_states_d.resize(13 * PLAN_HORIZON);
@@ -534,7 +567,7 @@ Eigen::Matrix<double, 3, NUM_LEG> A1RobotControl::compute_grf(A1CtrlStates &stat
                 state.root_euler[2] + state.root_ang_vel_d[2] * mpc_dt * (i + 1),
                 state.root_pos[0] + state.root_lin_vel_d_world[0] * mpc_dt * (i + 1),
                 state.root_pos[1] + state.root_lin_vel_d_world[1] * mpc_dt * (i + 1),
-                state.root_pos_d[2],
+                target_z,
                 state.root_ang_vel_d[0],
                 state.root_ang_vel_d[1],
                 state.root_ang_vel_d[2],

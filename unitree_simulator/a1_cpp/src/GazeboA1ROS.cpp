@@ -4,10 +4,15 @@
 
 #include "GazeboA1ROS.h"
 
+#include <algorithm>
+#include <cmath>
+
 // constructor
 GazeboA1ROS::GazeboA1ROS(ros::NodeHandle &_nh)
 {
     nh = _nh;
+    a1_ctrl_states.resetFromROSParam(nh);
+    gazebo_mpc = a1_ctrl_states.stance_leg_control_type == 1;
 
     // ROS publisher
     pub_joint_cmd[0] = nh.advertise<unitree_legged_msgs::MotorCmd>("/a1_gazebo/FL_hip_controller/command", 1);
@@ -32,7 +37,9 @@ GazeboA1ROS::GazeboA1ROS(ros::NodeHandle &_nh)
     pub_euler_d = nh.advertise<geometry_msgs::PointStamped>("a1_debug/euler_d", 100);
 
     // ROS register callback, call backs directly modify variables in A1CtrlStates
-    sub_gt_pose_msg = nh.subscribe("/torso_odom", 100, &GazeboA1ROS::gt_pose_callback, this);
+    // The Gazebo MPC stair profile uses IMU attitude and the EKF.
+    if (!gazebo_mpc)
+        sub_gt_pose_msg = nh.subscribe("/torso_odom", 100, &GazeboA1ROS::gt_pose_callback, this);
     sub_imu_msg = nh.subscribe("/trunk_imu", 100, &GazeboA1ROS::imu_callback, this);
 
     sub_joint_msg[0] = nh.subscribe("/a1_gazebo/FL_hip_controller/state", 2, &GazeboA1ROS::FL_hip_state_callback, this);
@@ -61,16 +68,22 @@ GazeboA1ROS::GazeboA1ROS(ros::NodeHandle &_nh)
     JoySubscriberPtr_.reset(new ros::Subscriber(nh.subscribe("/joy", 1000, &GazeboA1ROS::joy_callback, this)));
     CmdSubscriberPtr_.reset();
 
-    joy_cmd_ctrl_state = 1;
+    joy_cmd_ctrl_state = gazebo_mpc ? 0 : 1;
     joy_cmd_ctrl_state_change_request = false;
     prev_joy_cmd_ctrl_state = 0;
     joy_cmd_exit = false;
 
     IfLastCmdIsSpace_ = true;
 
-    _root_control = A1RobotControl(nh);
-    a1_ctrl_states.reset();
-    a1_ctrl_states.resetFromROSParam(nh);
+    _root_control = A1RobotControl(nh, gazebo_mpc);
+    if (gazebo_mpc)
+    {
+        nh.param("a1_mpc_body_height", joy_cmd_body_height, 0.30);
+        nh.param("auto_start_fixed_stand", auto_start_fixed_stand, false);
+        nh.param("auto_start_fixed_stand_delay", auto_start_fixed_stand_delay, 1.5);
+        nh.param("a1_anchor_kp", anchor_kp, 0.0);
+        nh.param("a1_anchor_vel_max", anchor_vel_max, 0.0);
+    }
 
     // init leg kinematics
     // set leg kinematics related parameters
@@ -115,8 +128,6 @@ GazeboA1ROS::GazeboA1ROS(ros::NodeHandle &_nh)
     quat_y = MovingWindowFilter(5);
     quat_z = MovingWindowFilter(5);
 
-    hasInitializedTheController = false;
-    isFixedStandMode = true;
     stepNumForChangingToFixedStandMode = 1000.0f;
     currentStepPercentForFixedStandMode = 0.0f;
     RegisterServers();
@@ -160,13 +171,25 @@ bool GazeboA1ROS::update_foot_forces_grf(double dt)
 
 bool GazeboA1ROS::main_update(double t, double dt)
 {
+    if (auto_start_fixed_stand && t > auto_start_fixed_stand_delay)
+    {
+        std::lock_guard<std::mutex> lock(fixed_stand_mutex);
+        if (!fixed_stand_started)
+        {
+            ROS_INFO("[A1Control_Info]: Auto-initializing fixed stand (t=%.2fs).", t);
+            resetTheCommandForFixedStandMode();
+            isFixedStandMode = true;
+            hasInitializedTheController = true;
+            fixed_stand_started = true;
+        }
+    }
     if (!hasInitializedTheController)
     {
         return true;
     }
     if (isFixedStandMode)
     {
-        // in fixed stand mode, does not update ctrl states.
+        anchor_valid = false;
         return true;
     }
     if (joy_cmd_exit)
@@ -254,6 +277,27 @@ bool GazeboA1ROS::main_update(double t, double dt)
         }
     }
 
+    if (gazebo_mpc)
+    {
+        const bool moving = a1_ctrl_states.root_lin_vel_d.head<2>().norm() > 0.05;
+        if (moving || !anchor_valid)
+        {
+            a1_ctrl_states.root_pos_d.head<2>() = a1_ctrl_states.root_pos.head<2>();
+            anchor_valid = !moving;
+        }
+
+        if (anchor_valid && std::abs(joy_cmd_velx) < 0.05 && std::abs(joy_cmd_vely) < 0.05)
+        {
+            const Eigen::Vector2d error = a1_ctrl_states.root_pos_d.head<2>() - a1_ctrl_states.root_pos.head<2>();
+            const Eigen::Vector2d velocity = (anchor_kp * error)
+                                                 .cwiseMax(-anchor_vel_max)
+                                                 .cwiseMin(anchor_vel_max);
+            const Eigen::Vector3d body_velocity = a1_ctrl_states.root_rot_mat_z.transpose() *
+                                                  Eigen::Vector3d(velocity.x(), velocity.y(), 0.0);
+            a1_ctrl_states.root_lin_vel_d.head<2>() = body_velocity.head<2>();
+        }
+    }
+
     _root_control.update_plan(a1_ctrl_states, dt);
     _root_control.generate_swing_legs_ctrl(a1_ctrl_states, dt);
 
@@ -284,16 +328,15 @@ bool GazeboA1ROS::main_update(double t, double dt)
 
 bool GazeboA1ROS::send_cmd()
 {
+    std::lock_guard<std::mutex> lock(fixed_stand_mutex);
     if (!hasInitializedTheController)
-    {
         return true;
-    }
     if (isFixedStandMode)
     {
         publishFixedStandMode();
         return true;
     }
-    
+
     _root_control.compute_joint_torques(a1_ctrl_states);
 
     // send control cmd to robot via ros topic
@@ -315,32 +358,19 @@ bool GazeboA1ROS::send_cmd()
 
 void GazeboA1ROS::resetTheCommandForFixedStandMode()
 {
-    for (int i = 0; i < 4; i++)
+    const Eigen::Matrix<double, NUM_DOF, 1> joint_pos = a1_ctrl_states.joint_pos;
+    const bool use_target_pose = gazebo_mpc && (!joint_pos.allFinite() || joint_pos.norm() <= 0.1);
+    for (int i = 0; i < NUM_DOF; ++i)
     {
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 0].mode = 10;
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 0].q = a1_ctrl_states.joint_pos(i * 3 + 0);
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 0].dq = 0;
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 0].Kp = 180;
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 0].Kd = 8;
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 0].tau = 0.0;
-
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 1].mode = 10;
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 1].q = a1_ctrl_states.joint_pos(i * 3 + 1);
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 1].dq = 0;
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 1].Kp = 180;
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 1].Kd = 8;
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 1].tau = 0.0;
-
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 2].mode = 10;
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 2].q = a1_ctrl_states.joint_pos(i * 3 + 2);
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 2].dq = 0;
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 2].Kp = 300;
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 2].Kd = 15;
-        lowCmdForFixedStandMode.motorCmd[i * 3 + 2].tau = 0.0;
-
-        startJointPoseForFixedStandMode[i * 3 + 0] = a1_ctrl_states.joint_pos(i * 3 + 0);
-        startJointPoseForFixedStandMode[i * 3 + 1] = a1_ctrl_states.joint_pos(i * 3 + 1);
-        startJointPoseForFixedStandMode[i * 3 + 2] = a1_ctrl_states.joint_pos(i * 3 + 2);
+        const double q_start = use_target_pose ? targetJointPoseForFixedStandMode[i] : joint_pos[i];
+        auto &command = lowCmdForFixedStandMode.motorCmd[i];
+        command.mode = 10;
+        command.q = q_start;
+        command.dq = 0;
+        command.Kp = (i % 3 == 2) ? 300 : 180;
+        command.Kd = (i % 3 == 2) ? 15 : 8;
+        command.tau = 0.0;
+        startJointPoseForFixedStandMode[i] = q_start;
     }
     currentStepPercentForFixedStandMode = 0.0f;
 }
@@ -657,6 +687,7 @@ bool GazeboA1ROS::ChangeToJoyModeCallback(std_srvs::Trigger::Request &req,
 bool GazeboA1ROS::ChangeFixedStandModeCallback(std_srvs::Trigger::Request &req,
                                                std_srvs::Trigger::Response &res)
 {
+    std::lock_guard<std::mutex> lock(fixed_stand_mutex);
     isFixedStandMode = !isFixedStandMode;
     if (isFixedStandMode)
     {
@@ -673,8 +704,10 @@ bool GazeboA1ROS::ChangeFixedStandModeCallback(std_srvs::Trigger::Request &req,
 }
 
 bool GazeboA1ROS::initializeControllerCallback(std_srvs::Trigger::Request &req,
-                                            std_srvs::Trigger::Response &res)
+                                               std_srvs::Trigger::Response &res)
 {
+    std::lock_guard<std::mutex> lock(fixed_stand_mutex);
+    fixed_stand_started = true;
     if (hasInitializedTheController)
     {
         ROS_WARN("[A1Control_Warning]: The controller has already been initialized. This action would pause the controller.");

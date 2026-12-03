@@ -64,7 +64,8 @@ double Utils::cal_dihedral_angle(Eigen::Vector3d surf_coef_1, Eigen::Vector3d su
 Eigen::Vector3d BezierUtils::get_foot_pos_curve(float t,
                                    Eigen::Vector3d foot_pos_start,
                                    Eigen::Vector3d foot_pos_final, 
-                                   double terrain_pitch_angle = 0)
+                                   double terrain_pitch_angle,
+                                   double swing_clearance)
 {
     Eigen::Vector3d foot_pos_target;
     // X-axis
@@ -90,7 +91,7 @@ Eigen::Vector3d BezierUtils::get_foot_pos_curve(float t,
                                 foot_pos_final(2),
                                 foot_pos_final(2)};
     bezierZ[1] += FOOT_SWING_CLEARANCE1;
-    bezierZ[2] += FOOT_SWING_CLEARANCE2 + 0.5*sin(terrain_pitch_angle);
+    bezierZ[2] += swing_clearance + 0.5 * std::sin(terrain_pitch_angle);
     foot_pos_target(2) = bezier_curve(t, bezierZ);
 
     return foot_pos_target;

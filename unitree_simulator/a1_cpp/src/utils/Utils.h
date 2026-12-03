@@ -32,7 +32,8 @@ public:
     Eigen::Vector3d get_foot_pos_curve(float t,
                                        Eigen::Vector3d foot_pos_start,
                                        Eigen::Vector3d foot_pos_final,
-                                       double terrain_pitch_angle);
+                                       double terrain_pitch_angle,
+                                       double swing_clearance = FOOT_SWING_CLEARANCE2);
 
     bool reset_foot_pos_curve() {curve_constructed = false;}
 private:

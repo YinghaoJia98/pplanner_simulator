@@ -7,6 +7,8 @@
 
 #include <atomic>
 #include <mutex>
+#include <string>
+#include <vector>
 
 // std
 #include <Eigen/Dense>
@@ -59,6 +61,7 @@ public:
     bool main_update(double t, double dt);
 
     bool send_cmd();
+    void autoStartFixedStandWithPoseReset();
 
     // callback functions
     void gt_pose_callback(const nav_msgs::Odometry::ConstPtr &odom);
@@ -99,8 +102,8 @@ public:
 
     void RR_foot_contact_callback(const geometry_msgs::WrenchStamped &force);
 
-    void resetTheCommandForFixedStandMode();
-    void publishFixedStandMode();
+    void resetTheCommandForFixedStandMode(const std::vector<double> *reset_joint_pose = nullptr);
+    void publishFixedStandMode(bool advance_ramp = true);
 
     void RegisterServers();
 
@@ -190,7 +193,15 @@ private:
     std::atomic<bool> isFixedStandMode{true};
     bool gazebo_mpc = false;
     bool auto_start_fixed_stand = false;
+    bool reset_stand_pose_on_startup = false;
     bool fixed_stand_started = false;
+    enum class MotorCommandMode
+    {
+        Brake,
+        FixedStand,
+        Gait
+    };
+    MotorCommandMode last_motor_command = MotorCommandMode::Brake;
     double auto_start_fixed_stand_delay = 1.5;
     bool anchor_valid = false;
     double anchor_kp = 0.0;
@@ -203,6 +214,10 @@ private:
     float stepNumForChangingToFixedStandMode;
     float currentStepPercentForFixedStandMode;
     unitree_legged_msgs::LowCmd lowCmdForFixedStandMode;
+    bool startFixedStand(std::string &message);
+    bool resetModelPose(bool prepare_fixed_stand, std::string &message);
+    ros::ServiceServer resetStandPoseServer_;
+    bool resetStandPoseCallback(std_srvs::Trigger::Request &, std_srvs::Trigger::Response &response);
 
     // navigation interface
     ros::ServiceServer ControlA1StateChangeServer_;

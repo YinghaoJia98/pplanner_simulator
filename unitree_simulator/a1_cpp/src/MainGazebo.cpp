@@ -44,6 +44,10 @@ int main(int argc, char **argv)
     // create a1 controller
     std::unique_ptr<GazeboA1ROS> a1 = std::make_unique<GazeboA1ROS>(nh);
 
+    ros::AsyncSpinner spinner(12);
+    spinner.start();
+    a1->autoStartFixedStandWithPoseReset();
+
     std::atomic<bool> control_execute{true};
 
     // Compute ground reaction forces on the GRF loop.
@@ -105,9 +109,6 @@ int main(int argc, char **argv)
                 break;
             }
         } });
-
-    ros::AsyncSpinner spinner(12);
-    spinner.start();
 
     compute_foot_forces_grf_thread.join();
     main_thread.join();

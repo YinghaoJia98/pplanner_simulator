@@ -2,10 +2,13 @@
     <arg name="type" default="gazebo"/>
     <arg name="solver_type" default="mpc"/>
     <arg name="node_start_delay" default="1.0" />  
+    <arg name="reset_stand_pose_on_startup" default="false"/>
 
     <rosparam file="$(find a1_cpp)/config/$(arg type)_a1_$(arg solver_type).yaml" command="load"/>
 
-    <node pkg="a1_cpp" type="$(arg type)_a1_ctrl" name="$(arg type)_a1_ctrl" output="screen" launch-prefix="bash -c 'sleep $(arg node_start_delay); $0 $@' "/>
+    <node pkg="a1_cpp" type="$(arg type)_a1_ctrl" name="$(arg type)_a1_ctrl" output="screen" launch-prefix="bash -c 'sleep $(arg node_start_delay); $0 $@' ">
+        <param name="reset_stand_pose_on_startup" value="$(arg reset_stand_pose_on_startup)"/>
+    </node>
 
     <node name="joy_node" pkg="joy" type="joy_node" output="screen"/>
 </launch>

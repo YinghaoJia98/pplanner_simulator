@@ -130,6 +130,8 @@ GazeboA1ROS::GazeboA1ROS(ros::NodeHandle &_nh)
 
     stepNumForChangingToFixedStandMode = 1000.0f;
     currentStepPercentForFixedStandMode = 0.0f;
+    ros::NodeHandle private_nh("~");
+    private_nh.param("reset_stand_pose_on_startup", reset_stand_pose_on_startup, false);
     RegisterServers();
 }
 
@@ -152,6 +154,8 @@ void GazeboA1ROS::RegisterServers()
 
     initializeControllerServer_ = nh.advertiseService(
         "/GazeboA1ROS/InitializeA1Controller", &GazeboA1ROS::initializeControllerCallback, this);
+    resetStandPoseServer_ = nh.advertiseService(
+        "/GazeboA1ROS/ResetStandPose", &GazeboA1ROS::resetStandPoseCallback, this);
 }
 
 bool GazeboA1ROS::update_foot_forces_grf(double dt)
@@ -169,18 +173,32 @@ bool GazeboA1ROS::update_foot_forces_grf(double dt)
     return true;
 }
 
+void GazeboA1ROS::autoStartFixedStandWithPoseReset()
+{
+    if (!auto_start_fixed_stand || !reset_stand_pose_on_startup)
+        return;
+
+    std::lock_guard<std::mutex> lock(fixed_stand_mutex);
+    if (fixed_stand_started)
+        return;
+    fixed_stand_started = true;
+    std::string message;
+    if (!startFixedStand(message))
+        ROS_ERROR_STREAM("A1 fixed stand initialization failed: " << message);
+}
+
 bool GazeboA1ROS::main_update(double t, double dt)
 {
-    if (auto_start_fixed_stand && t > auto_start_fixed_stand_delay)
+    if (auto_start_fixed_stand && !reset_stand_pose_on_startup && t > auto_start_fixed_stand_delay)
     {
         std::lock_guard<std::mutex> lock(fixed_stand_mutex);
         if (!fixed_stand_started)
         {
             ROS_INFO("[A1Control_Info]: Auto-initializing fixed stand (t=%.2fs).", t);
-            resetTheCommandForFixedStandMode();
-            isFixedStandMode = true;
-            hasInitializedTheController = true;
             fixed_stand_started = true;
+            std::string message;
+            if (!startFixedStand(message))
+                ROS_ERROR_STREAM("A1 fixed stand initialization failed: " << message);
         }
     }
     if (!hasInitializedTheController)
@@ -338,6 +356,7 @@ bool GazeboA1ROS::send_cmd()
     }
 
     _root_control.compute_joint_torques(a1_ctrl_states);
+    last_motor_command = MotorCommandMode::Gait;
 
     // send control cmd to robot via ros topic
     unitree_legged_msgs::LowCmd low_cmd;
@@ -356,10 +375,31 @@ bool GazeboA1ROS::send_cmd()
     return true;
 }
 
-void GazeboA1ROS::resetTheCommandForFixedStandMode()
+bool GazeboA1ROS::startFixedStand(std::string &message)
 {
-    const Eigen::Matrix<double, NUM_DOF, 1> joint_pos = a1_ctrl_states.joint_pos;
-    const bool use_target_pose = gazebo_mpc && (!joint_pos.allFinite() || joint_pos.norm() <= 0.1);
+    if (reset_stand_pose_on_startup)
+    {
+        if (!resetModelPose(true, message))
+            return false;
+    }
+    else
+    {
+        resetTheCommandForFixedStandMode();
+    }
+    isFixedStandMode = true;
+    hasInitializedTheController = true;
+    return true;
+}
+
+void GazeboA1ROS::resetTheCommandForFixedStandMode(const std::vector<double> *reset_joint_pose)
+{
+    Eigen::Matrix<double, NUM_DOF, 1> joint_pos;
+    if (reset_joint_pose)
+        joint_pos = Eigen::Map<const Eigen::Matrix<double, NUM_DOF, 1>>(reset_joint_pose->data());
+    else
+        joint_pos = a1_ctrl_states.joint_pos;
+    const bool use_target_pose = !reset_joint_pose && gazebo_mpc &&
+                                 (!joint_pos.allFinite() || joint_pos.norm() <= 0.1);
     for (int i = 0; i < NUM_DOF; ++i)
     {
         const double q_start = use_target_pose ? targetJointPoseForFixedStandMode[i] : joint_pos[i];
@@ -375,14 +415,15 @@ void GazeboA1ROS::resetTheCommandForFixedStandMode()
     currentStepPercentForFixedStandMode = 0.0f;
 }
 
-void GazeboA1ROS::publishFixedStandMode()
+void GazeboA1ROS::publishFixedStandMode(bool advance_ramp)
 {
-
-    currentStepPercentForFixedStandMode += (float)1.0f / stepNumForChangingToFixedStandMode;
+    if (advance_ramp)
+        currentStepPercentForFixedStandMode += 1.0f / stepNumForChangingToFixedStandMode;
     if (currentStepPercentForFixedStandMode > 1.0f)
     {
         currentStepPercentForFixedStandMode = 1.0f;
     }
+    last_motor_command = MotorCommandMode::FixedStand;
     for (int i = 0; i < 12; i++)
     {
         lowCmdForFixedStandMode.motorCmd[i].q = startJointPoseForFixedStandMode[i] + (targetJointPoseForFixedStandMode[i] - startJointPoseForFixedStandMode[i]) * currentStepPercentForFixedStandMode;
@@ -715,13 +756,7 @@ bool GazeboA1ROS::initializeControllerCallback(std_srvs::Trigger::Request &req,
         res.success = true;
         return true;
     }
-    else
-    {
-        ROS_INFO("[A1Control_Info]: Initializing the controller...");
-        resetTheCommandForFixedStandMode();
-        isFixedStandMode = true;
-        hasInitializedTheController = true;
-    }
-    res.success = true;
+    ROS_INFO("[A1Control_Info]: Initializing the controller...");
+    res.success = startFixedStand(res.message);
     return true;
 }

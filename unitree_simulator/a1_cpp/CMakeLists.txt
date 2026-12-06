@@ -17,6 +17,9 @@ find_package(catkin REQUIRED COMPONENTS
         rospy
         std_msgs
         geometry_msgs
+        gazebo_msgs
+        controller_manager_msgs
+        std_srvs
         unitree_legged_msgs
 )
 
@@ -80,6 +83,7 @@ target_link_libraries(a1_lib ${catkin_LIBRARIES} OsqpEigen::OsqpEigen)
 add_library(gazebo_a1_lib
         src/GazeboA1ROS.h
         src/GazeboA1ROS.cpp
+        src/GazeboA1PoseReset.cpp
 )
 
 add_library(isaac_a1_lib

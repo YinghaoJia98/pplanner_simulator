@@ -132,6 +132,16 @@ GazeboA1ROS::GazeboA1ROS(ros::NodeHandle &_nh)
     currentStepPercentForFixedStandMode = 0.0f;
     ros::NodeHandle private_nh("~");
     private_nh.param("reset_stand_pose_on_startup", reset_stand_pose_on_startup, false);
+
+    const char *spawn_x_param = "reset_stand_spawn_x";
+    const char *spawn_y_param = "reset_stand_spawn_y";
+    if (private_nh.hasParam(spawn_x_param) || private_nh.hasParam(spawn_y_param))
+    {
+        const bool valid = private_nh.getParam(spawn_x_param, reset_spawn_xy[0]) &&
+                           private_nh.getParam(spawn_y_param, reset_spawn_xy[1]) &&
+                           std::isfinite(reset_spawn_xy[0]) && std::isfinite(reset_spawn_xy[1]);
+        reset_spawn_xy_state = valid ? ResetSpawnXYState::Valid : ResetSpawnXYState::Invalid;
+    }
     RegisterServers();
 }
 

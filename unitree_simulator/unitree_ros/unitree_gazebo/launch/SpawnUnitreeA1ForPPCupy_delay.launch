@@ -6,6 +6,8 @@
     <arg name="user_debug" default="false"/>
     <arg name="joystick" default="false"/>
     <arg name="node_start_delay" default="1.0" />  
+    <arg name="spawn_x" default="0.0"/>
+    <arg name="spawn_y" default="0.0"/>
     
     <!-- Load the URDF into the ROS Parameter Server -->
     <param name="robot_description"
@@ -17,8 +19,8 @@
     <node pkg="gazebo_ros" type="spawn_model" name="urdf_spawner" respawn="false" output="screen"
           args="
           -urdf
-          -x 0.0
-          -y 0.0
+          -x $(arg spawn_x)
+          -y $(arg spawn_y)
           -z 0.5
           -Y 0.0
           -model $(arg rname)_gazebo

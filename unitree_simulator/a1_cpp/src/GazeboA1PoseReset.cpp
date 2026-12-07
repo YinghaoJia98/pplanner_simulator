@@ -104,6 +104,12 @@ bool GazeboA1ROS::resetStandPoseCallback(std_srvs::Trigger::Request &, std_srvs:
 
 bool GazeboA1ROS::resetModelPose(bool prepare_fixed_stand, std::string &message)
 {
+    if (reset_spawn_xy_state == ResetSpawnXYState::Invalid)
+    {
+        message = "Expected finite reset_stand_spawn_x and reset_stand_spawn_y values";
+        return false;
+    }
+
     ros::NodeHandle private_nh("~");
     std::vector<double> base_pose{0.0, 0.0, 0.338, 0.0, 0.0, 0.0};
     std::vector<double> joint_pose(std::begin(targetJointPoseForFixedStandMode),
@@ -122,6 +128,10 @@ bool GazeboA1ROS::resetModelPose(bool prepare_fixed_stand, std::string &message)
     {
         message = "Expected six finite base pose values (x, y, z, roll, pitch, yaw) and twelve finite joint angles";
         return false;
+    }
+    if (reset_spawn_xy_state == ResetSpawnXYState::Valid)
+    {
+        std::copy(reset_spawn_xy.begin(), reset_spawn_xy.end(), base_pose.begin());
     }
     if ((private_nh.hasParam("reset_stand_timeout") && !private_nh.getParam("reset_stand_timeout", timeout)) ||
         !std::isfinite(timeout) || timeout <= 0.0)

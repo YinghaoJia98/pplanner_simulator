@@ -2,6 +2,8 @@
   <!-- All settings -->
   <arg name="gazebo_gui_en" default="false"/>
   <arg name="use_sim_time" default="true"/>
+  <arg name="spawn_x" default="0.0"/>
+  <arg name="spawn_y" default="-10.5"/>
   <arg name="reset_stand_pose_on_startup" default="true"/>
   <arg name="navigation_velocity_selector" default="true"/>
   <arg name="navigation_planner_cmd_vel_topic" default="/a1/navigation/planner_cmd_vel"/>
@@ -28,7 +30,7 @@
   <!-- <arg name="world_file" default="$(find planner_gazebo_sim)/worlds/StairEnvironmentWorld6.world"/> -->
   <!-- <arg name="world_file" default="$(find planner_gazebo_sim)/worlds/StairEnvironmentWorld7.world"/> -->
   <!-- <arg name="world_file" default="$(find planner_gazebo_sim)/worlds/StairEnvironmentWorld8.world"/> -->
-  <arg name="world_file" default="$(find planner_gazebo_sim)/worlds/StairEnvironmentWorld9.world"/>
+  <arg name="world_file" default="$(find planner_gazebo_sim)/worlds/StairEnvironmentWorld12.world"/>
   <!-- <arg name="world_file" default="$(find unitree_gazebo)/worlds/earth.world"/> -->
 
   <!-- Static TF -->
@@ -47,6 +49,8 @@
   <include file="$(find unitree_gazebo)/launch/SpawnUnitreeA1ForPPCupy_delay.launch">
     <arg name="joystick" value="false"/>
     <arg name="node_start_delay" value="10.0"/>
+    <arg name="spawn_x" value="$(arg spawn_x)"/>
+    <arg name="spawn_y" value="$(arg spawn_y)"/>
   </include>
 
 
@@ -61,6 +65,8 @@
 
 <!-- Introduce delay before launching node B -->
 
+  <param name="gazebo_a1_ctrl/reset_stand_spawn_x" type="double" value="$(arg spawn_x)"/>
+  <param name="gazebo_a1_ctrl/reset_stand_spawn_y" type="double" value="$(arg spawn_y)"/>
   <include file="$(find a1_cpp)/launch/a1_ctrl_delay.launch">
 		<arg name="type" value="gazebo"/>
 		<arg name="solver_type" value="mpc"/>

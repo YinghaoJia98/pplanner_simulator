@@ -5,6 +5,7 @@
 #ifndef A1_CPP_GAZEBOA1ROS_H
 #define A1_CPP_GAZEBOA1ROS_H
 
+#include <array>
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -197,6 +198,14 @@ private:
     bool gazebo_mpc = false;
     bool auto_start_fixed_stand = false;
     bool reset_stand_pose_on_startup = false;
+    enum class ResetSpawnXYState
+    {
+        Unconfigured,
+        Valid,
+        Invalid
+    };
+    ResetSpawnXYState reset_spawn_xy_state = ResetSpawnXYState::Unconfigured;
+    std::array<double, 2> reset_spawn_xy{};
     bool fixed_stand_started = false;
     enum class MotorCommandMode
     {

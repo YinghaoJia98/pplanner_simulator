@@ -210,6 +210,7 @@ bool GazeboA1ROS::main_update(double t, double dt)
         anchor_valid = false;
         return true;
     }
+    std::unique_lock<std::mutex> command_lock(command_mutex_);
     if (joy_cmd_exit)
     {
         return false;
@@ -258,6 +259,8 @@ bool GazeboA1ROS::main_update(double t, double dt)
     a1_ctrl_states.root_euler_d[1] += joy_cmd_pitch_rate * dt;
     a1_ctrl_states.root_euler_d[2] += joy_cmd_yaw_rate * dt;
     a1_ctrl_states.root_pos_d[2] = joy_cmd_body_height;
+    const bool stationary_planar_command = std::abs(joy_cmd_velx) < 0.05 && std::abs(joy_cmd_vely) < 0.05;
+    command_lock.unlock();
 
     // determine movement mode
     if (joy_cmd_ctrl_state == 1)
@@ -304,7 +307,7 @@ bool GazeboA1ROS::main_update(double t, double dt)
             anchor_valid = !moving;
         }
 
-        if (anchor_valid && std::abs(joy_cmd_velx) < 0.05 && std::abs(joy_cmd_vely) < 0.05)
+        if (anchor_valid && stationary_planar_command)
         {
             const Eigen::Vector2d error = a1_ctrl_states.root_pos_d.head<2>() - a1_ctrl_states.root_pos.head<2>();
             const Eigen::Vector2d velocity = (anchor_kp * error)
@@ -628,6 +631,7 @@ void GazeboA1ROS::RR_foot_contact_callback(const geometry_msgs::WrenchStamped &f
 
 void GazeboA1ROS::joy_callback(const sensor_msgs::Joy::ConstPtr &joy_msg)
 {
+    std::lock_guard<std::mutex> lock(command_mutex_);
     // left updown
     joy_cmd_velz = joy_msg->axes[1] * JOY_CMD_BODY_HEIGHT_VEL;
 
@@ -658,6 +662,7 @@ void GazeboA1ROS::joy_callback(const sensor_msgs::Joy::ConstPtr &joy_msg)
 
 void GazeboA1ROS::CmdCallBack(const geometry_msgs::Twist::ConstPtr &CmdMsg)
 {
+    std::lock_guard<std::mutex> lock(command_mutex_);
     bool IfCurrentCmdIsSpace_;
     joy_cmd_velx = CmdMsg->linear.x;
     joy_cmd_vely = CmdMsg->linear.y;
@@ -687,6 +692,7 @@ void GazeboA1ROS::CmdCallBack(const geometry_msgs::Twist::ConstPtr &CmdMsg)
 bool GazeboA1ROS::ControlA1StateChangeCallback(std_srvs::Trigger::Request &req,
                                                std_srvs::Trigger::Response &res)
 {
+    std::lock_guard<std::mutex> lock(command_mutex_);
     joy_cmd_ctrl_state_change_request = true;
 
     res.success = true;
@@ -696,6 +702,7 @@ bool GazeboA1ROS::ControlA1StateChangeCallback(std_srvs::Trigger::Request &req,
 bool GazeboA1ROS::ExitA1ControlCallback(std_srvs::Trigger::Request &req,
                                         std_srvs::Trigger::Response &res)
 {
+    std::lock_guard<std::mutex> lock(command_mutex_);
     std::cout << "You have request the exit service!!!!" << std::endl;
     joy_cmd_exit = true;
 
@@ -703,11 +710,26 @@ bool GazeboA1ROS::ExitA1ControlCallback(std_srvs::Trigger::Request &req,
     return true;
 }
 
+void GazeboA1ROS::clearVelocityCommand()
+{
+    std::lock_guard<std::mutex> lock(command_mutex_);
+    joy_cmd_velx = 0.0;
+    joy_cmd_vely = 0.0;
+    joy_cmd_velz = 0.0;
+    joy_cmd_roll_rate = 0.0;
+    joy_cmd_pitch_rate = 0.0;
+    joy_cmd_yaw_rate = 0.0;
+}
+
 bool GazeboA1ROS::ChangeToNavigationModeCallback(std_srvs::Trigger::Request &req,
                                                  std_srvs::Trigger::Response &res)
 {
+    std::lock_guard<std::mutex> mode_lock(input_mode_mutex_);
     ROS_INFO("[A1Control_Info]: Change to navigation mode.");
+    // Subscriber shutdown can wait for a callback that needs command_mutex_.
     JoySubscriberPtr_.reset();
+    CmdSubscriberPtr_.reset();
+    clearVelocityCommand();
     CmdSubscriberPtr_.reset(new ros::Subscriber(nh.subscribe("/GazeboA1Control/Cmd_Vel", 1000, &GazeboA1ROS::CmdCallBack, this)));
 
     res.success = true;
@@ -717,9 +739,12 @@ bool GazeboA1ROS::ChangeToNavigationModeCallback(std_srvs::Trigger::Request &req
 bool GazeboA1ROS::ChangeToJoyModeCallback(std_srvs::Trigger::Request &req,
                                           std_srvs::Trigger::Response &res)
 {
+    std::lock_guard<std::mutex> mode_lock(input_mode_mutex_);
     ROS_INFO("[A1Control_Info]: Change to joy mode.");
-    JoySubscriberPtr_.reset(new ros::Subscriber(nh.subscribe("/joy", 1000, &GazeboA1ROS::joy_callback, this)));
     CmdSubscriberPtr_.reset();
+    JoySubscriberPtr_.reset();
+    clearVelocityCommand();
+    JoySubscriberPtr_.reset(new ros::Subscriber(nh.subscribe("/joy", 1000, &GazeboA1ROS::joy_callback, this)));
 
     res.success = true;
     return true;

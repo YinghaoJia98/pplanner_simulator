@@ -3,6 +3,8 @@
     <arg name="solver_type" default="mpc"/>
     <arg name="node_start_delay" default="1.0" />  
     <arg name="reset_stand_pose_on_startup" default="false"/>
+    <arg name="joy_topic" default="joy"/>
+    <arg name="joy_autorepeat_rate" default="0.0"/>
 
     <rosparam file="$(find a1_cpp)/config/$(arg type)_a1_$(arg solver_type).yaml" command="load"/>
 
@@ -10,5 +12,8 @@
         <param name="reset_stand_pose_on_startup" value="$(arg reset_stand_pose_on_startup)"/>
     </node>
 
-    <node name="joy_node" pkg="joy" type="joy_node" output="screen"/>
+    <node name="joy_node" pkg="joy" type="joy_node" output="screen">
+        <remap from="joy" to="$(arg joy_topic)"/>
+        <param name="autorepeat_rate" value="$(arg joy_autorepeat_rate)"/>
+    </node>
 </launch>

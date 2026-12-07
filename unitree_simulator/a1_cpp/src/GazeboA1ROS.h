@@ -126,6 +126,9 @@ private:
 
     std::shared_ptr<ros::Subscriber> JoySubscriberPtr_;
     std::shared_ptr<ros::Subscriber> CmdSubscriberPtr_;
+    std::mutex input_mode_mutex_;
+    std::mutex command_mutex_;
+    void clearVelocityCommand();
     void CmdCallBack(const geometry_msgs::Twist::ConstPtr &CmdMsg);
 
     // debug estimation

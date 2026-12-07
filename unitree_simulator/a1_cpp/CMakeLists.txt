@@ -16,6 +16,7 @@ find_package(catkin REQUIRED COMPONENTS
         roscpp
         rospy
         std_msgs
+        sensor_msgs
         geometry_msgs
         gazebo_msgs
         controller_manager_msgs
@@ -116,6 +117,9 @@ target_link_libraries(gazebo_a1_ctrl
         ${catkin_LIBRARIES}
         OsqpEigen::OsqpEigen
 )
+
+add_executable(a1_navigation_velocity src/A1NavigationVelocity.cpp)
+target_link_libraries(a1_navigation_velocity ${catkin_LIBRARIES})
 
 # Declare a cpp executable for hardware robot
 add_executable(hardware_a1_ctrl src/MainHardware.cpp)

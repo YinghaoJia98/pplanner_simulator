@@ -3,7 +3,7 @@
   <arg name="gazebo_gui_en" default="false"/>
   <arg name="use_sim_time" default="true"/>
   <arg name="spawn_x" default="0.0"/>
-  <arg name="spawn_y" default="-10.5"/>
+  <arg name="spawn_y" default="0.00"/>
   <arg name="reset_stand_pose_on_startup" default="true"/>
   <arg name="navigation_velocity_selector" default="true"/>
   <arg name="navigation_planner_cmd_vel_topic" default="/a1/navigation/planner_cmd_vel"/>
